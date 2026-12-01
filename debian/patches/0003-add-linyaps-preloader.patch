@@ -2,15 +2,15 @@ Index: linyaps/misc/CMakeLists.txt
 ===================================================================
 --- linyaps.orig/misc/CMakeLists.txt
 +++ linyaps/misc/CMakeLists.txt
-@@ -30,6 +30,7 @@ configure_files(
-   lib/systemd/system/org.deepin.linglong.PackageManager.service
+@@ -37,6 +37,7 @@ configure_files(
+   lib/systemd/system/ll-cdi-drv-request@.service
    lib/systemd/system-preset/91-linglong.preset
    lib/systemd/user-generators/linglong-user-systemd-generator
 +  lib/systemd/user/cn.org.linyaps.preloader.service
    lib/sysusers.d/linglong.conf
    lib/tmpfiles.d/linglong.conf
    script/linglong.sh
-@@ -134,6 +135,10 @@ set(SYSTEMD_SYSTEM_UNIT_PATH ${CMAKE_INS
+@@ -142,6 +143,10 @@ set(SYSTEMD_SYSTEM_UNIT_PATH ${CMAKE_INS
  install(DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/lib/systemd/system
          DESTINATION ${SYSTEMD_SYSTEM_UNIT_PATH})
  
