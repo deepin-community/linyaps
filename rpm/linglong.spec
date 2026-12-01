@@ -60,17 +60,17 @@ cd build
 %make_install INSTALL_ROOT=%{buildroot}
 
 %post -n linglong-bin
-%systemd_post org.deepin.linglong.PackageManager.service
+%systemd_post org.deepin.linglong.PackageManager.service ll-cdi-drv-config.path ll-cdi-drv-config.service ll-cdi-drv-refresh.path
 # create the sysusers user now (it is normally created by systemd-sysusers at boot),
 # then reload dbus so that its allow-own rule for deepin-linglong takes effect
 systemd-sysusers %{_prefix}/lib/sysusers.d/linglong.conf >/dev/null 2>&1 || true
 systemctl reload dbus >/dev/null 2>&1 || true
 
 %preun -n linglong-bin
-%systemd_preun org.deepin.linglong.PackageManager.service
+%systemd_preun org.deepin.linglong.PackageManager.service ll-cdi-drv-config.path ll-cdi-drv-config.service ll-cdi-drv-refresh.path
 
 %postun -n linglong-bin
-%systemd_postun_with_restart org.deepin.linglong.PackageManager.service
+%systemd_postun_with_restart org.deepin.linglong.PackageManager.service ll-cdi-drv-config.path ll-cdi-drv-config.service ll-cdi-drv-refresh.path
 
 %files
 %doc README.md
@@ -80,6 +80,7 @@ systemctl reload dbus >/dev/null 2>&1 || true
 %files -n linglong-bin
 %doc README.md
 %license LICENSE
+%dir %{_sysconfdir}/linglong/cdi-drv
 %{_sysconfdir}/profile.d/*
 %{_sysconfdir}/X11/Xsession.d/*
 %{_bindir}/ll-cli
@@ -89,11 +90,13 @@ systemctl reload dbus >/dev/null 2>&1 || true
 %{_prefix}/lib/%{name}/generate-path.sh
 %{_prefix}/lib/sysusers.d/*.conf
 %{_prefix}/lib/tmpfiles.d/*.conf
+%{_prefix}/lib/systemd/system/*.path
 %{_prefix}/lib/systemd/system/*.service
 %{_prefix}/lib/systemd/system-preset/*.preset
 %{_prefix}/lib/systemd/system-environment-generators/*
 %{_prefix}/lib/systemd/user-environment-generators/*
 %{_prefix}/lib/systemd/user-generators/*
+%{_libexecdir}/%{name}/ll-cdi-drv
 %{_libexecdir}/%{name}/ll-package-manager
 %{_libexecdir}/%{name}/ld-cache-generator
 %{_libexecdir}/%{name}/font-cache-generator
