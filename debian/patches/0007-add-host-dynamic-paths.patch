@@ -1,7 +1,9 @@
-diff --git a/libs/linglong/src/linglong/runtime/run_context.cpp b/libs/linglong/src/linglong/runtime/run_context.cpp
---- a/libs/linglong/src/linglong/runtime/run_context.cpp
-+++ b/libs/linglong/src/linglong/runtime/run_context.cpp
-@@ -867,14 +867,20 @@ void RunContext::resolveHostDynamic()
+Index: linyaps/libs/linglong/src/linglong/runtime/run_context.cpp
+===================================================================
+--- linyaps.orig/libs/linglong/src/linglong/runtime/run_context.cpp
++++ linyaps/libs/linglong/src/linglong/runtime/run_context.cpp
+@@ -794,7 +794,7 @@ void RunContext::resolveHostDynamic()
+
      // Default host paths mounted into the container; kept local because
      // resolveHostDynamic() is the only consumer of this table.
 -    constexpr std::array<HostDynamicEntry, 7> hostDynamicPaths{ {
@@ -9,8 +11,7 @@ diff --git a/libs/linglong/src/linglong/runtime/run_context.cpp b/libs/linglong/
        { "/etc/machine-id" },
        // FIXME: support for host /etc/ssl, ref https://github.com/p11-glue/p11-kit
        { "/usr/lib/locale" },
-       { "/usr/share/fonts" },
-       { "/usr/share/icons" },
+@@ -803,6 +803,12 @@ void RunContext::resolveHostDynamic()
        { "/usr/share/themes" },
        { "/var/cache/fontconfig" },
        { "/usr/local/share/fonts" },
