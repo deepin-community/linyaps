@@ -2,7 +2,7 @@ Index: linyaps/misc/share/linglong/export-dirs.json
 ===================================================================
 --- linyaps.orig/misc/share/linglong/export-dirs.json
 +++ linyaps/misc/share/linglong/export-dirs.json
-@@ -8,6 +8,9 @@
+@@ -8,6 +8,10 @@
          "share/appdata",
          "share/metainfo",
          "share/plugins",
@@ -10,6 +10,7 @@ Index: linyaps/misc/share/linglong/export-dirs.json
 +        "share/templates",
 +        "share/deepin-manual",
 +        "share/deepin-elf-verify",
++        "share/deepin",
 +        "share/dsg"
      ]
  }
