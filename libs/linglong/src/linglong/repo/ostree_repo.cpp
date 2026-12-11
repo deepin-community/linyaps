@@ -24,6 +24,7 @@
 #include "linglong/package/reference.h"
 #include "linglong/package_manager/package_task.h"
 #include "linglong/repo/config.h"
+#include "linglong/repo/http2.h"
 #include "linglong/utils/cmd.h"
 #include "linglong/utils/env.h"
 #include "linglong/utils/error/error.h"
@@ -285,10 +286,12 @@ updateOstreeRepoConfig(OstreeRepo *repo,
         GVariantBuilder builder;
         g_variant_builder_init(&builder, G_VARIANT_TYPE("a{sv}"));
         g_variant_builder_add(&builder, "{sv}", "gpg-verify", g_variant_new_boolean(FALSE));
-        // NOTE:
-        // libcurl 8.2.1 has a http2 bug https://github.com/curl/curl/issues/11859
-        // We disable http2 for now.
-        g_variant_builder_add(&builder, "{sv}", "http2", g_variant_new_boolean(FALSE));
+        // Decide http2 by the runtime libcurl version so the GOAWAY retry fix
+        // (https://github.com/curl/curl/issues/11859) is taken into account.
+        g_variant_builder_add(&builder,
+                              "{sv}",
+                              "http2",
+                              g_variant_new_boolean(curlRuntimeSupportsHttp2()));
         // add contenturl to use mirrorlist
         if (repoCfg.mirrorEnabled.value_or(false)) {
             auto mirrorlist = std::string("mirrorlist=") + repoCfg.url + "/api/v2/mirrors/stable";
@@ -330,6 +333,60 @@ updateOstreeRepoConfig(OstreeRepo *repo,
     }
 
     return LINGLONG_OK;
+}
+
+// Brings the persisted http2 option of every remote in line with the runtime
+// libcurl version. Only writes when a remote differs, so existing installs
+// regain HTTP/2 after upgrading to a fixed libcurl without extra I/O on every
+// startup. Failures are logged and never block the repository open.
+void reconcileHttp2Config(OstreeRepo *repo) noexcept
+{
+    g_autoptr(GError) gErr = nullptr;
+
+    g_auto(GStrv) remoteNames = ostree_repo_remote_list(repo, nullptr);
+    if (remoteNames == nullptr) {
+        return;
+    }
+
+    const gboolean desired = curlRuntimeSupportsHttp2() ? TRUE : FALSE;
+
+    GKeyFile *configKeyFile = ostree_repo_get_config(repo);
+    if (configKeyFile == nullptr) {
+        LogW("failed to get config for http2 reconcile");
+        return;
+    }
+
+    bool changed = false;
+    for (auto remoteName = remoteNames; *remoteName != nullptr; remoteName++) {
+        gboolean http2 = FALSE;
+        g_autoptr(GError) optionErr = nullptr;
+        if (ostree_repo_get_remote_boolean_option(repo,
+                                                  *remoteName,
+                                                  "http2",
+                                                  TRUE,
+                                                  &http2,
+                                                  &optionErr)
+            == FALSE) {
+            LogW("failed to read http2 option of remote {}: {}", *remoteName, ptr_view(optionErr));
+            continue;
+        }
+
+        if (http2 == desired) {
+            continue;
+        }
+
+        g_autofree char *group = g_strdup_printf("remote \"%s\"", *remoteName);
+        g_key_file_set_boolean(configKeyFile, group, "http2", desired);
+        changed = true;
+    }
+
+    if (!changed) {
+        return;
+    }
+
+    if (ostree_repo_write_config(repo, configKeyFile, &gErr) == FALSE) {
+        LogW("failed to write http2 reconcile config: {}", ptr_view(gErr));
+    }
 }
 
 utils::error::Result<OstreeRepo *>
@@ -652,6 +709,8 @@ utils::error::Result<void> OSTreeRepo::init(bool create) noexcept
         }
         this->ostreeRepo.reset(*result);
     }
+
+    reconcileHttp2Config(this->ostreeRepo.get());
 
     return initCache(create);
 }
@@ -1662,26 +1721,57 @@ OSTreeRepo::searchRemote(const package::FuzzyReference &fuzzyRef,
     std::vector<api::types::v1::PackageInfoV2> pkgInfos;
     pkgInfos.reserve(response->data->count);
     for (auto *entry = response->data->firstEntry; entry != nullptr; entry = entry->nextListEntry) {
+        if (entry->data == nullptr) {
+            LogW("skip null package info entry from repo {}", repo.name);
+            continue;
+        }
+
         auto *item = (request_register_struct_t *)entry->data;
-        auto packageInfo = api::types::v1::PackageInfoV2{
-            .arch = { item->arch },
-            .base = { item->base },
-            .channel = item->channel,
-            .description = item->description,
-            .id = item->app_id,
-            .kind = item->kind,
-            .packageInfoV2Module = item->module,
-            .name = item->name,
-            .runtime = item->runtime,
-            .size = item->size,
-            .version = item->version,
-        };
+        nlohmann::json pkgJson = nlohmann::json::object();
+        if (item->arch != nullptr) {
+            pkgJson["arch"] = nlohmann::json::array({ item->arch });
+        }
+        if (item->base != nullptr) {
+            pkgJson["base"] = item->base;
+        }
+        if (item->channel != nullptr) {
+            pkgJson["channel"] = item->channel;
+        }
+        if (item->app_id != nullptr) {
+            pkgJson["id"] = item->app_id;
+        }
+        if (item->kind != nullptr) {
+            pkgJson["kind"] = item->kind;
+        }
+        if (item->module != nullptr) {
+            pkgJson["module"] = item->module;
+        }
+        if (item->name != nullptr) {
+            pkgJson["name"] = item->name;
+        }
+        if (item->version != nullptr) {
+            pkgJson["version"] = item->version;
+        }
+        pkgJson["schema_version"] = PACKAGE_INFO_VERSION;
+        pkgJson["size"] = item->size;
+        if (item->description != nullptr) {
+            pkgJson["description"] = item->description;
+        }
+        if (item->runtime != nullptr) {
+            pkgJson["runtime"] = item->runtime;
+        }
+
+        auto pkgInfo = utils::serialize::LoadJSON<api::types::v1::PackageInfoV2>(pkgJson);
+        if (!pkgInfo) {
+            LogW("skip invalid package info from repo {}: {}", repo.name, pkgInfo.error());
+            continue;
+        }
 
         // apply semantic matching to search results to correctly filter:
         // versions like app/1.10 when match for app/1.1
         // id like app.1 when match for app
         if (semanticMatching) {
-            auto matched = semanticMatch(fuzzyRef, packageInfo);
+            auto matched = semanticMatch(fuzzyRef, *pkgInfo);
             if (!matched) {
                 LogE("invalid packageInfo", matched.error());
                 continue;
@@ -1692,7 +1782,7 @@ OSTreeRepo::searchRemote(const package::FuzzyReference &fuzzyRef,
             }
         }
 
-        pkgInfos.emplace_back(std::move(packageInfo));
+        pkgInfos.emplace_back(std::move(*pkgInfo));
     }
 
     return pkgInfos;
