@@ -16,6 +16,7 @@
 #include "linglong/repo/client_factory.h"
 #include "linglong/repo/config.h"
 #include "linglong/repo/ostree_repo.h"
+#include "linglong/utils/env.h"
 #include "linglong/utils/error/error.h"
 #include "linglong/utils/serialize/packageinfo_handler.h"
 
@@ -679,6 +680,44 @@ TEST_F(RepoTest, createPrefersRepoLocalConfigOverFallbackConfig)
     ASSERT_EQ(repo->get()->getConfig().repos.size(), 1);
     EXPECT_EQ(repo->get()->getConfig().repos.front().name, "repo-local");
     EXPECT_EQ(repo->get()->getConfig().repos.front().url, "https://example.com/repo-local");
+}
+
+TEST_F(RepoTest, getRepoByAliasUsesAliasOrName)
+{
+    TempDir tempDir;
+
+    auto repoRoot = tempDir.path() / "repo-root";
+    ASSERT_TRUE(fs::create_directories(repoRoot));
+
+    auto config = api::types::v1::RepoConfigV2{
+        .defaultRepo = "stable",
+        .repos = {
+            api::types::v1::Repo{ .alias = "hub",
+                                  .name = "myhub",
+                                  .priority = 100,
+                                  .url = "https://example.com/hub" },
+            api::types::v1::Repo{ .alias = std::nullopt,
+                                  .name = "stable",
+                                  .priority = 0,
+                                  .url = "https://example.com/stable" },
+        },
+        .version = 2,
+    };
+    auto repo = OSTreeRepo::create(repoRoot, config);
+    ASSERT_TRUE(repo.has_value()) << repo.error().message();
+
+    auto stable = repo->get()->getRepoByAlias("stable");
+    ASSERT_TRUE(stable.has_value()) << stable.error().message();
+    EXPECT_EQ(stable->name, "stable");
+    EXPECT_EQ(stable->url, "https://example.com/stable");
+
+    auto hub = repo->get()->getRepoByAlias("hub");
+    ASSERT_TRUE(hub.has_value()) << hub.error().message();
+    EXPECT_EQ(hub->name, "myhub");
+    EXPECT_EQ(hub->url, "https://example.com/hub");
+
+    EXPECT_FALSE(repo->get()->getRepoByAlias("myhub").has_value());
+    EXPECT_FALSE(repo->get()->getRepoByAlias("missing").has_value());
 }
 
 TEST_F(RepoTest, createFailsWhenRepoLocalConfigIsInvalid)
@@ -2297,6 +2336,10 @@ TEST(OSTreeRepoTest, PushToRemoteReportsMissingLayer)
 
 TEST(OSTreeRepoTest, PushToRemoteReportsAuthenticationFailures)
 {
+    const std::string sentinelUsername = "sentinel-user-should-not-leak";
+    const std::string sentinelPassword = "sentinel-password-should-not-leak";
+    utils::EnvironmentVariableGuard usernameGuard("LINGLONG_USERNAME", sentinelUsername);
+    utils::EnvironmentVariableGuard passwordGuard("LINGLONG_PASSWORD", sentinelPassword);
     TempDir tempDir;
     PushRepoMock mockRepo(tempDir.path());
     const auto layer = makeLayerDirectory(tempDir);
@@ -2322,13 +2365,63 @@ TEST(OSTreeRepoTest, PushToRemoteReportsAuthenticationFailures)
 
     auto nullResponse = mockRepo.pushToRemote("stable", "http://localhost", *reference, "binary");
     ASSERT_FALSE(nullResponse);
-    EXPECT_NE(nullResponse.error().message().find("sign error"), std::string::npos);
+    const auto &nullMessage = nullResponse.error().message();
+    EXPECT_NE(nullMessage.find("sign error(repository stable): cannot send request to remote "
+                               "server"),
+              std::string::npos)
+      << nullMessage;
+    EXPECT_EQ(nullResponse.error().code(), -1);
+    EXPECT_EQ(nullMessage.find(sentinelUsername), std::string::npos) << nullMessage;
+    EXPECT_EQ(nullMessage.find(sentinelPassword), std::string::npos) << nullMessage;
 
     auto denied = mockRepo.pushToRemote("stable", "http://localhost", *reference, "binary");
     ASSERT_FALSE(denied);
     const auto &deniedMessage = denied.error().message();
-    EXPECT_NE(deniedMessage.find("sign error("), std::string::npos);
-    EXPECT_NE(deniedMessage.find("): denied"), std::string::npos);
+    EXPECT_NE(deniedMessage.find("sign error(repository stable): denied"), std::string::npos)
+      << deniedMessage;
+    EXPECT_EQ(denied.error().code(), -1);
+    EXPECT_EQ(deniedMessage.find(sentinelUsername), std::string::npos) << deniedMessage;
+    EXPECT_EQ(deniedMessage.find(sentinelPassword), std::string::npos) << deniedMessage;
+}
+
+TEST(OSTreeRepoTest, PushReportsDefaultRepositoryNameInAuthError)
+{
+    const std::string sentinelUsername = "sentinel-user-should-not-leak";
+    const std::string sentinelPassword = "sentinel-password-should-not-leak";
+    utils::EnvironmentVariableGuard usernameGuard("LINGLONG_USERNAME", sentinelUsername);
+    utils::EnvironmentVariableGuard passwordGuard("LINGLONG_PASSWORD", sentinelPassword);
+    TempDir tempDir;
+    api::types::v1::RepoConfigV2 config{
+        .defaultRepo = "mockalias",
+        .repos = { api::types::v1::Repo{ .alias = "mockalias",
+                                         .name = "mockdefault",
+                                         .priority = 0,
+                                         .url = "http://localhost" } },
+        .version = 2,
+    };
+    PushRepoMock mockRepo(tempDir.path(), config);
+    const auto layer = makeLayerDirectory(tempDir);
+    auto reference = package::Reference::parse("main:org.example.app/1.0.0/x86_64");
+    ASSERT_TRUE(reference) << reference.error().message();
+
+    EXPECT_CALL(mockRepo, getLayerDir(_, "binary")).WillOnce(Invoke([layer]() {
+        return makeLayerResult(layer);
+    }));
+    auto *clientAPI = new MockClientAPIWrapper(makeClient());
+    EXPECT_CALL(*clientAPI, signIn(_)).WillOnce(Return(makeSignInResponse(401, "denied")));
+    EXPECT_CALL(mockRepo, createClientV2("http://localhost"))
+      .WillOnce(Return(std::unique_ptr<ClientAPIWrapper>(clientAPI)));
+
+    auto result = mockRepo.push(*reference, "binary");
+
+    ASSERT_FALSE(result);
+    const auto &message = result.error().message();
+    EXPECT_NE(message.find("sign error(repository mockdefault): denied"), std::string::npos)
+      << message;
+    EXPECT_EQ(message.find("mockalias"), std::string::npos) << message;
+    EXPECT_EQ(message.find(sentinelUsername), std::string::npos) << message;
+    EXPECT_EQ(message.find(sentinelPassword), std::string::npos) << message;
+    EXPECT_EQ(result.error().code(), -1);
 }
 
 TEST(OSTreeRepoTest, PushToRemoteReportsTaskCreationAndUploadFailures)
